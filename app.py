@@ -152,26 +152,27 @@ _fernet = _load_fernet()
 # ==============================================================================
 # 2. إعدادات الأدمن والتوكن و Flask و SQLAlchemy و Telegram Bot
 # ==============================================================================
-ADMIN_USERNAME = os.environ.get("ADMIN_USER", "adin")
-ADMIN_PASSWORD_RAW = os.environ.get("ADMIN_PASS", "adn123")
+ADMIN_USERNAME = os.environ.get("ADMIN_USER", "admin").strip().lower() or "admin"
+ADMIN_PASSWORD_RAW = os.environ.get("ADMIN_PASS") or secrets.token_urlsafe(12)
 ADMIN_PASSWORD = ADMIN_PASSWORD_RAW
 ADMIN_PASSWORD_HASH = generate_password_hash(ADMIN_PASSWORD_RAW)
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "9198716816:AAGEaMx5NjLjcwTeyjrRL3HD7wYEkPphC_I")
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 BOT_TOKEN = TELEGRAM_TOKEN
 TOKEN = TELEGRAM_TOKEN
-TELEGRAM_CHAT_ID = str(os.environ.get("TELEGRAM_CHAT_ID", "1002670694"))
+TELEGRAM_CHAT_ID = str(os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
 ADMIN_ID = int(
-    os.environ.get("ADMIN_ID", TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID.lstrip("-").isdigit() else "5603553783")
+    os.environ.get("ADMIN_ID", TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID.lstrip("-").isdigit() else "0")
 )
-API_URL = os.environ.get("API_URL", f"https://api.telegram.org/bot{BOT_TOKEN}/")
+API_URL = os.environ.get("API_URL") or (f"https://api.telegram.org/bot{BOT_TOKEN}/" if BOT_TOKEN else "")
 
-_env_admins = [x.strip() for x in os.environ.get("BOT_ADMIN_IDS", "1002670694").split(",") if x.strip()]
-BOT_ADMIN_IDS = set([str(ADMIN_ID), TELEGRAM_CHAT_ID] + _env_admins)
+_env_admins = [x.strip() for x in os.environ.get("BOT_ADMIN_IDS", "").split(",") if x.strip()]
+BOT_ADMIN_IDS = set([str(ADMIN_ID)] + ([TELEGRAM_CHAT_ID] if TELEGRAM_CHAT_ID else []) + _env_admins)
 
 ADMIN_TELEGRAM_IDS = set()
 for _aid in ([ADMIN_ID] + [int(x) for x in _env_admins if x.lstrip("-").isdigit()]):
-    ADMIN_TELEGRAM_IDS.add(_aid)
+    if _aid != 0:
+        ADMIN_TELEGRAM_IDS.add(_aid)
 ADMIN_FREE_MODE = os.environ.get("ADMIN_FREE_MODE", "true").lower() == "true"
 
 PANEL_PORT_PRIMARY = int(os.environ.get("PORT", os.environ.get("PANEL_PORT", "10000")))
@@ -295,7 +296,7 @@ with engine.begin() as conn:
         except Exception:
             pass
 
-bot = telebot.TeleBot(TELEGRAM_TOKEN, parse_mode="HTML", threaded=True)
+bot = telebot.TeleBot(TELEGRAM_TOKEN or "0:invalid", parse_mode="HTML", threaded=True)
 
 # ==============================================================================
 # 3. دعم Docker
@@ -561,7 +562,7 @@ DEFAULT_SETTINGS = {
     "keyboard_hidden": False,
     "bot_locked": False,
     "channels": [],
-    "admins": [ADMIN_ID],
+    "admins": [ADMIN_ID] if ADMIN_ID else [],
     "python_upload_price": 1.0,
     "js_upload_price": 1.0,
     "website_request_price": 5.0,
@@ -798,9 +799,9 @@ def is_bot_locked() -> bool:
 
 def get_admins() -> list[int]:
     s = get_settings()
-    admins = {ADMIN_ID}
+    admins = {ADMIN_ID} if ADMIN_ID else set()
     for x in s.get("admins", []):
-        if str(x).lstrip("-").isdigit():
+        if str(x).lstrip("-").isdigit() and int(x) != 0:
             admins.add(int(x))
     return list(admins)
 
@@ -1656,6 +1657,8 @@ def stop_server_process(sid: str):
 
 
 def get_server_runtime_status(srv: dict) -> str:
+    if not isinstance(srv, dict):
+        return "stopped"
     if srv.get("banned"):
         return "banned"
     sid = srv.get("id")
@@ -1673,6 +1676,8 @@ def get_server_runtime_status(srv: dict) -> str:
 # 8. القوائم ولوحات التحكم ومعالجات تيليجرام
 # ==============================================================================
 def register_bot_commands():
+    if not TELEGRAM_TOKEN or ":" not in TELEGRAM_TOKEN:
+        return
     commands = [
         types.BotCommand("start", "القائمة الرئيسية 🏡"),
         types.BotCommand("admin", "لوحة التحكم ⚙️"),
@@ -2694,19 +2699,145 @@ def health_check():
 def serve_server_endpoint(folder):
     srv = get_server_by_folder(folder)
     if not srv:
-        return jsonify({"success": False, "message": "Server not found"}), 404
+        if request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or ""):
+            return jsonify({"success": False, "message": "Server not found"}), 404
+        return "<!DOCTYPE html><html lang='ar' dir='rtl'><body><h3>السيرفر غير موجود</h3></body></html>", 404
+
     st = get_server_runtime_status(srv)
-    return jsonify(
-        {
-            "success": True,
-            "folder": srv.get("folder"),
-            "name": srv.get("name"),
-            "runtime": srv.get("runtime"),
-            "startup_file": srv.get("startup_file"),
-            "status": st,
-            "logs": _read_server_logs_list(srv.get("dir", ""))[-30:],
-        }
-    ), 200
+    logs_list = _read_server_logs_list(srv.get("dir", ""))[-30:]
+
+    if request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or ""):
+        return jsonify(
+            {
+                "success": True,
+                "folder": srv.get("folder"),
+                "name": srv.get("name"),
+                "runtime": srv.get("runtime"),
+                "startup_file": srv.get("startup_file"),
+                "status": st,
+                "logs": logs_list,
+            }
+        ), 200
+
+    safe_folder = escape(str(srv.get("folder") or folder))
+    safe_name = escape(str(srv.get("name") or folder))
+    safe_rt = escape(str(srv.get("runtime") or "python"))
+    safe_startup = escape(str(srv.get("startup_file") or "main.py"))
+    safe_st = escape(str(st or "stopped"))
+    logs_txt = escape("\n".join(logs_list) if logs_list else "[SYSTEM] Ready")
+
+    html = f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>تشغيل — {safe_name}</title>
+  <style>
+    body {{
+      font-family: Tahoma, Arial, sans-serif;
+      background: #090909;
+      color: #eee;
+      margin: 0;
+      padding: 20px;
+    }}
+    .box {{
+      max-width: 720px;
+      margin: 0 auto;
+      background: #121212;
+      border: 1px solid #292929;
+      border-radius: 14px;
+      padding: 20px;
+    }}
+    .meta {{
+      color: #9ca3af;
+      font-size: 13px;
+      line-height: 1.9;
+      margin-top: 8px;
+    }}
+    .row {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 16px 0;
+    }}
+    button {{
+      padding: 10px 16px;
+      border: 0;
+      border-radius: 9px;
+      font-weight: bold;
+      cursor: pointer;
+      color: #fff;
+    }}
+    .start {{ background: #16a34a; }}
+    .restart {{ background: #d97706; }}
+    .stop {{ background: #dc2626; }}
+    .dash-btn {{
+      background: #2563eb;
+      color: #fff;
+      text-decoration: none;
+      padding: 10px 16px;
+      border-radius: 9px;
+      font-weight: bold;
+      display: inline-block;
+    }}
+    #msg {{
+      min-height: 22px;
+      margin-bottom: 10px;
+      color: #38bdf8;
+      font-weight: bold;
+      font-size: 13px;
+    }}
+    pre {{
+      background: #05070a;
+      color: #4ade80;
+      padding: 14px;
+      border-radius: 10px;
+      overflow-x: auto;
+      direction: ltr;
+      text-align: left;
+      max-height: 320px;
+      margin: 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>🖥️ {safe_name}</h2>
+    <div class="meta">
+      <div>المجلد: <code dir="ltr">{safe_folder}</code> | البيئة: <code dir="ltr">{safe_rt}</code> | ملف البدء: <code dir="ltr">{safe_startup}</code></div>
+      <div>الحالة الحالية: <b id="stBadge">{safe_st}</b></div>
+    </div>
+    <div class="row">
+      <button class="start" onclick="sendAct('start')">▶ تشغيل</button>
+      <button class="restart" onclick="sendAct('restart')">🔄 إعادة تشغيل</button>
+      <button class="stop" onclick="sendAct('stop')">⏹ إيقاف</button>
+      <a class="dash-btn" href="/dashboard">📊 لوحة التحكم</a>
+    </div>
+    <div id="msg"></div>
+    <pre id="logsBox">{logs_txt}</pre>
+  </div>
+  <script>
+    const folderName = {json.dumps(srv.get("folder") or folder)};
+    async function sendAct(action) {{
+      const msgEl = document.getElementById("msg");
+      msgEl.textContent = "جاري تنفيذ الأمر...";
+      try {{
+        const res = await fetch("/api/bot/server/action", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ folder: folderName, action }})
+        }});
+        const data = await res.json().catch(() => ({{}}));
+        msgEl.textContent = data.message || (data.success ? "تم التنفيذ بنجاح" : "تعذر تنفيذ الأمر");
+        setTimeout(() => location.reload(), 900);
+      }} catch (e) {{
+        msgEl.textContent = "حدث خطأ في الاتصال بالخادم";
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+    return Response(html, mimetype="text/html; charset=utf-8")
 
 
 def _serve_html_file(preferred_names: tuple[str, ...], fallback_status: int = 200):
@@ -2719,14 +2850,8 @@ def _serve_html_file(preferred_names: tuple[str, ...], fallback_status: int = 20
 
 @app.route("/dashboard")
 @app.route("/index.html")
-@app.route("/create", endpoint="create_dashboard_view")
 def dashboard():
     return _serve_html_file(("index.html",))
-
-
-@app.route("/admin", endpoint="admin_panel_view")
-def admin_panel():
-    return _serve_html_file(("admin_panel.html", "index.html"))
 
 
 @app.route("/api/register", methods=["POST"])
@@ -2882,7 +3007,7 @@ def api_logout_v1():
         with lock:
             API_TOKENS.pop(tok, None)
     session.clear()
-    response = make_response(jsonify({"success": True}))
+    response = make_response(jsonify({"success": True, "redirect": "/login"}))
     response.set_cookie("session", "", expires=0)
     return response
 
@@ -3168,13 +3293,15 @@ def api_server_command(srv_id):
 @app.route("/api/servers/<srv_id>/logs/stream", methods=["GET"])
 @login_required
 def api_server_logs_stream(srv_id):
-    srv = get_server_by_id(srv_id)
-    if not srv:
+    initial_srv = get_server_by_id(srv_id)
+    if not initial_srv:
         return jsonify({"success": False, "detail": "Server not found"}), 404
-    if not _can_access_server(srv):
+    if not _can_access_server(initial_srv):
         return jsonify({"success": False, "detail": "Forbidden"}), 403
 
-    sdir = srv.get("dir") or get_server_dir(srv.get("owner", ""), srv.get("folder", ""), srv.get("runtime"))
+    sdir = initial_srv.get("dir") or get_server_dir(
+        initial_srv.get("owner", ""), initial_srv.get("folder", ""), initial_srv.get("runtime")
+    )
     log_path = os.path.join(sdir, "server.log")
 
     @stream_with_context
@@ -3183,12 +3310,19 @@ def api_server_logs_stream(srv_id):
         if os.path.isfile(log_path):
             with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                 existing = f.read().splitlines()[-80:]
+                cur_srv = get_server_by_id(srv_id) or initial_srv
+                st_now = get_server_runtime_status(cur_srv)
                 for ln in existing:
-                    yield f"data: {json.dumps({'line': ln, 'status': get_server_runtime_status(srv)})}\n\n"
+                    yield f"data: {json.dumps({'line': ln, 'status': st_now})}\n\n"
                 last_pos = f.tell()
 
         idle_ticks = 0
         while idle_ticks < 120:
+            cur_srv = get_server_by_id(srv_id)
+            if not cur_srv:
+                yield f"data: {json.dumps({'line': '[SYSTEM] Server removed.', 'status': 'stopped'})}\n\n"
+                break
+            st_now = get_server_runtime_status(cur_srv)
             if os.path.isfile(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                     f.seek(last_pos)
@@ -3197,7 +3331,7 @@ def api_server_logs_stream(srv_id):
                     if chunk:
                         idle_ticks = 0
                         for ln in chunk.splitlines():
-                            yield f"data: {json.dumps({'line': ln, 'status': get_server_runtime_status(srv)})}\n\n"
+                            yield f"data: {json.dumps({'line': ln, 'status': st_now})}\n\n"
             idle_ticks += 1
             time.sleep(0.6)
 
@@ -3393,13 +3527,28 @@ def api_claims_slot():
         u = users_json.get(owner)
         if not isinstance(u, dict):
             return jsonify({"success": False, "detail": "User not found"}), 404
+
         claims = int(u.get("claimsCount", 0) or 0)
         if claims >= 2:
             return jsonify({"success": False, "detail": "تم الوصول للحد الأقصى من المطالبات المجانية"}), 400
-        u["claimsCount"] = claims + 1
-        u["extraSlots"] = int(u.get("extraSlots", 0) or 0) + 1
+
+        new_claims = claims + 1
+        new_slots = int(u.get("extraSlots", 0) or 0) + 1
+        u["claimsCount"] = new_claims
+        u["extraSlots"] = new_slots
         write_json(USERS_DB, users_json)
-    return jsonify({"success": True, "claimsCount": u["claimsCount"], "extraSlots": u["extraSlots"]})
+
+    try:
+        u_row = db_session.query(User).filter_by(username=owner).first()
+        if u_row:
+            base_limit = int(u_row.max_servers or MAX_SERVERS_PER_USER)
+            u_row.max_servers = base_limit + 1
+            db_session.commit()
+    except Exception as exc:
+        db_session.rollback()
+        app.logger.warning(f"Failed syncing max_servers for {owner}: {exc}")
+
+    return jsonify({"success": True, "claimsCount": new_claims, "extraSlots": new_slots})
 
 
 @app.route("/api/support/ticket", methods=["POST"])
@@ -4084,8 +4233,8 @@ def login_page():
     return render_unified_index("login")
 
 
-@app.route("/create", methods=["GET"])
-def create_account_page():
+@app.route("/create", methods=["GET"], endpoint="create_route")
+def create_route():
     return render_unified_index("create")
 
 
@@ -4094,18 +4243,20 @@ def home_page():
     return render_unified_index("home")
 
 
-@app.route("/admin", methods=["GET"])
-def admin_page():
+@app.route("/admin", methods=["GET"], endpoint="admin_route")
+def admin_route():
     return render_unified_index("admin")
 
 
 @app.route("/api/auth/login", methods=["POST"])
 def api_login():
     data = request.get_json(silent=True) or request.form
-    username = (data.get("username") or "").strip()
+    username = (data.get("username") or "").strip().lower()
     password = (data.get("password") or "").strip()
 
     if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+        session.clear()
+        session["username"] = ADMIN_USERNAME
         session["user"] = {
             "username": ADMIN_USERNAME,
             "email": f"{ADMIN_USERNAME}@local.admin",
@@ -4113,14 +4264,17 @@ def api_login():
             "premium": True,
             "free_admin": True,
         }
+        session.permanent = True
         ensure_user_dirs(ADMIN_USERNAME)
         return jsonify({"success": True, "username": ADMIN_USERNAME, "is_admin": True, "premium": True, "free_admin": True, "redirect": "/"})
 
     db = load_users()
     u = find_user(db, username)
-    if u and check_password_hash(u.get("password_hash", ""), password):
+    if u and _verify_password(u.get("password_hash") or u.get("password", ""), password):
         if not u.get("active", True):
             return jsonify({"success": False, "message": "الحساب غير نشط أو معطل"}), 403
+        session.clear()
+        session["username"] = u["username"]
         session["user"] = {
             "username": u["username"],
             "email": u.get("email", ""),
@@ -4128,6 +4282,7 @@ def api_login():
             "premium": bool(u.get("premium", False)),
             "free_admin": False,
         }
+        session.permanent = True
         ensure_user_dirs(u["username"])
         return jsonify({"success": True, "username": u["username"], "is_admin": False, "premium": bool(u.get("premium", False)), "redirect": "/"})
 
@@ -4137,7 +4292,7 @@ def api_login():
 @app.route("/api/auth/create", methods=["POST"])
 def api_create():
     data = request.get_json(silent=True) or request.form
-    username = (data.get("username") or "").strip()
+    username = (data.get("username") or "").strip().lower()
     email = (data.get("email") or "").strip()
     password = (data.get("password") or "").strip()
     password2 = (data.get("password2") or "").strip()
@@ -4150,7 +4305,7 @@ def api_create():
         return jsonify({"success": False, "message": "كلمة المرور يجب أن تكون 6 أحرف على الأقل"})
     if password2 and password != password2:
         return jsonify({"success": False, "message": "كلمتا المرور غير متطابقتين"})
-    if username.lower() == ADMIN_USERNAME.lower():
+    if username == ADMIN_USERNAME:
         return jsonify({"success": False, "message": "هذا الاسم محجوز"})
 
     db = load_users()
@@ -4176,10 +4331,17 @@ def api_create():
 
 @app.route("/logout", methods=["GET", "POST"])
 def logout_route():
-    session.pop("user", None)
-    if request.method == "POST":
-        return jsonify({"success": True, "redirect": "/login"})
-    return redirect("/login")
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        tok = auth_header[7:].strip()
+        with lock:
+            API_TOKENS.pop(tok, None)
+    session.clear()
+    response = make_response(
+        jsonify({"success": True, "redirect": "/login"}) if request.method == "POST" else redirect("/login")
+    )
+    response.set_cookie("session", "", expires=0)
+    return response
 
 
 @app.route("/servers", methods=["GET"])
@@ -4836,6 +4998,7 @@ def _run_telebot_polling_thread():
     if os.environ.get("DISABLE_TELEBOT_POLLING", "0").strip() in ("1", "true", "yes"):
         logger.info("ℹ️ تم تعطيل TeleBot polling عبر DISABLE_TELEBOT_POLLING.")
         return
+    register_bot_commands()
     logger.info("🤖 تشغيل بوت TeleBot الرئيسي بنجاح...")
     while True:
         try:
