@@ -3566,340 +3566,104 @@ def api_support_ticket():
 # ==============================================================================
 # ٨. تجميع الصفحات في index.html وإصلاح المسارات والـ API (Unified index.html)
 # ==============================================================================
-DEFAULT_UNIFIED_INDEX_HTML = """<!DOCTYPE html>
+def build_uploaded_bot_banner(srv: dict) -> str:
+    """بانر مختصر يظهر باسم البوت/السيرفر المرفوع عند فتح الرابط"""
+    bot_title = str(srv.get("name") or srv.get("folder") or "BOT").strip()
+    startup_name = str(srv.get("startup_file") or "bot.py").strip()
+    return f"""==============
+==============
+👑 {bot_title} | {startup_name}
+© Rights Reserved @Y_20_20
+==============
+=============="""
+
+
+def _get_uploaded_bot_only_logs(srv: dict) -> list[str]:
+    """إرجاع سجلات البوت/السيرفر المرفوع فقط مع إظهار بانر اسمه عند فتح الرابط"""
+    sdir = srv.get("dir") or get_server_dir(
+        srv.get("owner", ""), srv.get("folder", ""), srv.get("runtime")
+    )
+    raw_logs = _read_server_logs_list(sdir)[-30:] if sdir else []
+    banner_text = build_uploaded_bot_banner(srv)
+    joined_existing = "\n".join(raw_logs)
+
+    if banner_text not in joined_existing:
+        return banner_text.splitlines() + raw_logs
+    return raw_logs
+
+
+@app.route("/srv/<folder>")
+def serve_server_endpoint(folder):
+    srv = get_server_by_folder(folder)
+    if not srv:
+        if request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or ""):
+            return jsonify({"success": False, "message": "Server not found"}), 404
+        return "<!DOCTYPE html><html lang='ar' dir='rtl'><body><h3>السيرفر غير موجود</h3></body></html>", 404
+
+    logs_list = _get_uploaded_bot_only_logs(srv)
+    banner_fallback = build_uploaded_bot_banner(srv)
+
+    if request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or ""):
+        return jsonify(
+            {
+                "success": True,
+                "name": srv.get("name"),
+                "folder": srv.get("folder"),
+                "logs": logs_list,
+            }
+        ), 200
+
+    safe_name = escape(str(srv.get("name") or srv.get("folder") or folder))
+    logs_txt = escape("\n".join(logs_list) if logs_list else banner_fallback)
+
+    html = f"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>𝗘𝗛𝗔𝗕 - اللوحة الموحدة</title>
+  <title>{safe_name}</title>
   <style>
-    body { font-family: Tahoma, Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
-    .container { max-width: 960px; margin: 0 auto; background: #1e293b; border-radius: 12px; padding: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); }
-    .nav { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid #334155; padding-bottom: 14px; }
-    button { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 8px; cursor: pointer; font-weight: bold; }
-    button:hover { background: #1d4ed8; }
-    button.danger { background: #dc2626; }
-    button.success { background: #16a34a; }
-    input, select, textarea { width: 100%; padding: 10px; margin: 6px 0 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; box-sizing: border-box; }
-    .card { background: #0f172a; padding: 14px; border-radius: 8px; margin-bottom: 12px; border: 1px solid #334155; }
-    .hidden { display: none; }
-    pre { background: #020617; padding: 12px; border-radius: 8px; overflow-x: auto; direction: ltr; text-align: left; }
-    .msg { padding: 10px; border-radius: 8px; margin-bottom: 12px; background: #172554; }
-    a.link-pill { color: #93c5fd; word-break: break-all; }
+    body {{
+      font-family: Tahoma, Arial, sans-serif;
+      background: #090909;
+      color: #eee;
+      margin: 0;
+      padding: 20px;
+    }}
+    .box {{
+      max-width: 720px;
+      margin: 0 auto;
+      background: #121212;
+      border: 1px solid #292929;
+      border-radius: 14px;
+      padding: 20px;
+    }}
+    h2 {{
+      margin: 0 0 14px 0;
+      font-size: 18px;
+    }}
+    pre {{
+      background: #05070a;
+      color: #4ade80;
+      padding: 14px;
+      border-radius: 10px;
+      overflow-x: auto;
+      direction: ltr;
+      text-align: left;
+      max-height: 420px;
+      margin: 0;
+      white-space: pre-wrap;
+    }}
   </style>
 </head>
 <body>
-  <div class="container">
-    <h2>🚀 𝗘𝗛𝗔𝗕 — اللوحة الموحدة (أدمن مجاني • سيرفرات • توليد روابط)</h2>
-    <div id="statusMsg" class="msg hidden"></div>
-
-    <div class="nav">
-      <button onclick="switchTab('home')">📁 السيرفرات والملفات</button>
-      <button onclick="switchTab('login')">🔑 تسجيل الدخول</button>
-      <button onclick="switchTab('create')">➕ إنشاء حساب جديد</button>
-      <button id="adminTabBtn" class="hidden" onclick="switchTab('admin')">👑 لوحة الأدمن</button>
-      <button class="danger" onclick="logoutUser()">🚪 خروج</button>
-    </div>
-
-    <div id="tab-login" class="hidden">
-      <h3>تسجيل الدخول</h3>
-      <input id="loginUser" placeholder="اسم المستخدم" />
-      <input id="loginPass" type="password" placeholder="كلمة المرور" />
-      <button class="success" onclick="doLogin()">دخول</button>
-    </div>
-
-    <div id="tab-create" class="hidden">
-      <h3>إنشاء حساب جديد</h3>
-      <input id="regUser" placeholder="اسم المستخدم (أحرف، أرقام، _ ، .)" />
-      <input id="regEmail" placeholder="البريد الإلكتروني" />
-      <input id="regPass" type="password" placeholder="كلمة المرور (6 أحرف فأكثر)" />
-      <input id="regPass2" type="password" placeholder="تأكيد كلمة المرور" />
-      <button class="success" onclick="doCreate()">إنشاء الحساب</button>
-    </div>
-
-    <div id="tab-home">
-      <h3>إضافة سيرفر جديد</h3>
-      <input id="newServerName" placeholder="اسم السيرفر (مثال: my-bot)" />
-      <select id="newServerType">
-        <option value="Python">Python (.py)</option>
-        <option value="Node.js/JS">JavaScript / Node (.js)</option>
-        <option value="HTML">HTML / Web</option>
-        <option value="PHP">PHP</option>
-      </select>
-      <button class="success" onclick="addServer()">➕ إنشاء سيرفر</button>
-      <button onclick="loadServers()">🔄 تحديث القائمة</button>
-      <hr />
-      <h3>السيرفرات الخاصة بك</h3>
-      <div id="serversList"></div>
-      <div id="fileManagerBox" class="card hidden">
-        <h4>إدارة ملفات السيرفر: <span id="activeServerKey"></span></h4>
-        <input id="startupFileInput" placeholder="ملف التشغيل الرئيسي (مثال: main.py أو index.js)" />
-        <input id="extraPathInput" placeholder="زيادة/امتداد مسار إضافي للرابط (اختياري، مثال: bot/run)" />
-        <button onclick="saveStartup()">💾 حفظ ملف التشغيل وتوليد الرابط</button>
-        <button class="success" onclick="serverAct('start')">▶️ تشغيل وتوليد الرابط</button>
-        <button class="danger" onclick="serverAct('stop')">⏹ إيقاف</button>
-        <button class="danger" onclick="serverAct('restart')">🔄 إعادة تشغيل</button>
-        <button class="danger" onclick="serverAct('delete')">🗑 حذف السيرفر</button>
-        <div id="generatedLinkBox" class="card hidden" style="margin-top:12px;">
-          <div><b>🔗 الرابط المولّد:</b> <a id="genUrlAnchor" class="link-pill" target="_blank"></a></div>
-          <div style="margin-top:8px;"><b>🌐 رابط التحويل المباشر:</b> <a id="goUrlAnchor" class="link-pill" target="_blank"></a></div>
-        </div>
-        <h5>الملفات والمجلدات:</h5>
-        <div id="filesList"></div>
-        <input id="editFilePath" placeholder="مسار الملف للتعديل أو الحفظ (مثال: main.py أو app.js)" />
-        <textarea id="editFileContent" rows="8" placeholder="محتوى الملف..."></textarea>
-        <button onclick="loadFileContent()">📂 فتح الملف</button>
-        <button class="success" onclick="saveFileContent()">💾 حفظ الملف</button>
-        <h5>الكونسول والسجل:</h5>
-        <pre id="serverLogs"></pre>
-      </div>
-    </div>
-
-    <div id="tab-admin" class="hidden">
-      <h3>👑 لوحة إدارة الأدمن (مجانية بالكامل)</h3>
-      <button onclick="loadAdminData()">🔄 تحديث بيانات الأدمن</button>
-      <div id="adminStats" class="card"></div>
-      <h4>المستخدمون</h4>
-      <div id="adminUsers"></div>
-      <h4>جميع السيرفرات</h4>
-      <div id="adminServers"></div>
-    </div>
+  <div class="box">
+    <h2>🤖 {safe_name}</h2>
+    <pre id="logsBox">{logs_txt}</pre>
   </div>
-
-  <script>
-    let currentKey = "";
-    function showMsg(txt) {
-      const el = document.getElementById("statusMsg");
-      el.textContent = txt;
-      el.classList.remove("hidden");
-    }
-    function switchTab(tab) {
-      for (const t of ["login", "create", "home", "admin"]) {
-        document.getElementById("tab-" + t).classList.add("hidden");
-      }
-      document.getElementById("tab-" + tab).classList.remove("hidden");
-      if (tab === "home") loadServers();
-      if (tab === "admin") loadAdminData();
-    }
-    async function doLogin() {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          username: document.getElementById("loginUser").value,
-          password: document.getElementById("loginPass").value
-        })
-      });
-      const d = await res.json();
-      if (d.success) {
-        if (d.is_admin) document.getElementById("adminTabBtn").classList.remove("hidden");
-        showMsg("تم تسجيل الدخول بنجاح");
-        switchTab("home");
-      } else {
-        showMsg("خطأ: " + (d.message || "فشل الدخول"));
-      }
-    }
-    async function doCreate() {
-      const res = await fetch("/api/auth/create", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          username: document.getElementById("regUser").value,
-          email: document.getElementById("regEmail").value,
-          password: document.getElementById("regPass").value,
-          password2: document.getElementById("regPass2").value
-        })
-      });
-      const d = await res.json();
-      if (d.success) {
-        showMsg("تم إنشاء الحساب بنجاح! API Key: " + (d.api_key || ""));
-        switchTab("login");
-      } else {
-        showMsg("خطأ: " + (d.message || "تعذر إنشاء الحساب"));
-      }
-    }
-    async function logoutUser() {
-      await fetch("/logout");
-      document.getElementById("adminTabBtn").classList.add("hidden");
-      showMsg("تم تسجيل الخروج");
-      switchTab("login");
-    }
-    async function deleteServerDirect(key) {
-      if (!key) return;
-      const res = await fetch("/api/bot/server/action", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ folder: key, action: "delete" })
-      });
-      const d = await res.json();
-      showMsg(d.success ? (d.message || "تم حذف السيرفر بنجاح") : ("خطأ: " + (d.message || "فشل الحذف")));
-      if (currentKey === key) {
-        currentKey = "";
-        document.getElementById("fileManagerBox").classList.add("hidden");
-      }
-      loadServers();
-    }
-    async function loadServers() {
-      const res = await fetch("/servers");
-      if (res.status === 401 || res.status === 403) {
-        switchTab("login");
-        return;
-      }
-      const d = await res.json();
-      const box = document.getElementById("serversList");
-      box.innerHTML = "";
-      for (const s of (d.servers || [])) {
-        const div = document.createElement("div");
-        div.className = "card";
-        const linkHtml = s.generated_url ? `<br/>🔗 الرابط المولّد: <a class="link-pill" href="${s.generated_url}" target="_blank">${s.generated_url}</a>` : "";
-        const btn = document.createElement("button");
-        btn.textContent = "⚙️ إدارة";
-        btn.setAttribute("data-key", s.key || "");
-        btn.setAttribute("data-startup", s.startup_file || "");
-        btn.onclick = function() {
-          openServer(this.getAttribute("data-key"), this.getAttribute("data-startup"));
-        };
-        const delBtn = document.createElement("button");
-        delBtn.textContent = "🗑 حذف";
-        delBtn.className = "danger";
-        delBtn.style.marginRight = "8px";
-        delBtn.setAttribute("data-key", s.key || "");
-        delBtn.onclick = function() {
-          deleteServerDirect(this.getAttribute("data-key"));
-        };
-        div.innerHTML = `<b>${s.title}</b> (${s.status}) - ${s.subtitle}${linkHtml}<br/><br/>`;
-        div.appendChild(btn);
-        div.appendChild(delBtn);
-        box.appendChild(div);
-      }
-    }
-    async function addServer() {
-      const name = document.getElementById("newServerName").value;
-      const server_type = document.getElementById("newServerType").value;
-      const res = await fetch("/add", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({name, server_type})
-      });
-      const d = await res.json();
-      showMsg(d.success ? "تم إنشاء السيرفر" : ("خطأ: " + d.message));
-      loadServers();
-    }
-    function openServer(key, startup) {
-      currentKey = key;
-      document.getElementById("fileManagerBox").classList.remove("hidden");
-      document.getElementById("activeServerKey").textContent = key;
-      document.getElementById("startupFileInput").value = startup;
-      refreshServerDetails();
-    }
-    async function updateGeneratedLinkUI() {
-      if (!currentKey) return;
-      const f = document.getElementById("startupFileInput").value || "";
-      const sub = document.getElementById("extraPathInput").value || "";
-      const q = `/api/bot/js-link?folder=${encodeURIComponent(currentKey)}&file=${encodeURIComponent(f)}&subpath=${encodeURIComponent(sub)}`;
-      const r = await fetch(q);
-      if (r.ok) {
-        const d = await r.json();
-        if (d.success && d.generated_url) {
-          document.getElementById("generatedLinkBox").classList.remove("hidden");
-          const a1 = document.getElementById("genUrlAnchor");
-          const a2 = document.getElementById("goUrlAnchor");
-          a1.href = d.generated_url;
-          a1.textContent = d.generated_url;
-          a2.href = d.google_jump_url;
-          a2.textContent = d.google_jump_url;
-        }
-      }
-    }
-    async function saveStartup() {
-      const f = document.getElementById("startupFileInput").value;
-      await fetch("/server/set-startup/" + encodeURIComponent(currentKey), {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({file: f})
-      });
-      await updateGeneratedLinkUI();
-      showMsg("تم حفظ ملف التشغيل وتوليد الرابط");
-    }
-    async function serverAct(act) {
-      if (act === "delete") {
-        await deleteServerDirect(currentKey);
-        return;
-      }
-      const f = document.getElementById("startupFileInput").value || "";
-      const sub = document.getElementById("extraPathInput").value || "";
-      const res = await fetch("/server/action/" + encodeURIComponent(currentKey) + "/" + act, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({file: f, subpath: sub})
-      });
-      const d = await res.json();
-      if (d.generated_url) {
-        showMsg(`تم تنفيذ ${act} — الرابط المولّد: ${d.generated_url}`);
-      } else {
-        showMsg(d.success ? ("تم تنفيذ " + act) : ("خطأ: " + d.message));
-      }
-      await updateGeneratedLinkUI();
-      refreshServerDetails();
-    }
-    async function refreshServerDetails() {
-      if (!currentKey) return;
-      await updateGeneratedLinkUI();
-      const stRes = await fetch("/server/stats/" + encodeURIComponent(currentKey));
-      if (stRes.ok) {
-        const st = await stRes.json();
-        document.getElementById("serverLogs").textContent = st.logs || "";
-      }
-      const flRes = await fetch("/files/list/" + encodeURIComponent(currentKey));
-      if (flRes.ok) {
-        const fl = await flRes.json();
-        const names = [...(fl.dirs || []).map(x => "[DIR] " + x.name), ...(fl.files || []).map(x => x.name + " (" + x.size + ")")];
-        document.getElementById("filesList").textContent = names.join(" | ") || "فارغ";
-      }
-    }
-    async function loadFileContent() {
-      const file = document.getElementById("editFilePath").value;
-      const res = await fetch("/files/content/" + encodeURIComponent(currentKey) + "?file=" + encodeURIComponent(file));
-      const d = await res.json();
-      document.getElementById("editFileContent").value = d.content || "";
-    }
-    async function saveFileContent() {
-      const file = document.getElementById("editFilePath").value;
-      const content = document.getElementById("editFileContent").value;
-      const res = await fetch("/files/save/" + encodeURIComponent(currentKey), {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({file, content})
-      });
-      const d = await res.json();
-      showMsg(d.success ? "تم حفظ الملف" : ("خطأ: " + d.message));
-      refreshServerDetails();
-    }
-    async function loadAdminData() {
-      const stRes = await fetch("/api/admin/quickstats");
-      if (stRes.status === 403 || stRes.status === 401) {
-        showMsg("صلاحية الأدمن مطلوبة");
-        return;
-      }
-      const st = await stRes.json();
-      document.getElementById("adminStats").textContent = JSON.stringify(st.stats || {});
-      const uRes = await fetch("/api/admin/users");
-      const uData = await uRes.json();
-      document.getElementById("adminUsers").innerHTML = (uData.users || []).map(u =>
-        `<div class="card">${u.username} | ${u.email} | نشط: ${u.active} | مميز: ${u.premium} | سيرفرات: ${u.servers}</div>`
-      ).join("");
-      const sRes = await fetch("/api/admin/servers");
-      const sData = await sRes.json();
-      document.getElementById("adminServers").innerHTML = (sData.servers || []).map(s =>
-        `<div class="card">${s.key} | الحالة: ${s.status}</div>`
-      ).join("");
-    }
-    const initMode = window.__INITIAL_TAB__ || "home";
-    switchTab(initMode);
-  </script>
 </body>
-</html>
-"""
+</html>"""
+    return Response(html, mimetype="text/html; charset=utf-8")
 
 
 def ensure_index_html_exists():
